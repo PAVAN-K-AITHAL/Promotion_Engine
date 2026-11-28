@@ -30,17 +30,20 @@ class Context:
     visits_this_month: int = 0
     claimed_rules: frozenset = frozenset()    # once-per-30d rules already used
     excluded_rules: frozenset = frozenset()   # once-per-30d claims lost at redeem time
+    customer_known: bool = True               # anonymous carts can't use customer conditions
 
     def to_json(self) -> dict:
         return {"visits_this_month": self.visits_this_month,
                 "claimed_rules": sorted(self.claimed_rules),
-                "excluded_rules": sorted(self.excluded_rules)}
+                "excluded_rules": sorted(self.excluded_rules),
+                "customer_known": self.customer_known}
 
     @classmethod
     def from_json(cls, d: dict) -> "Context":
         return cls(d.get("visits_this_month", 0),
                    frozenset(d.get("claimed_rules", [])),
-                   frozenset(d.get("excluded_rules", [])))
+                   frozenset(d.get("excluded_rules", [])),
+                   d.get("customer_known", True))
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,8 @@ def multi_options(rule: Rule, lines: list[Line]) -> list[Option]:
 
 def condition_reason(rule: Rule, ctx: Context, gross: int) -> str | None:
     cond = rule.conditions
+    if cond and not ctx.customer_known:
+        return "requires_customer"
     if "nth_visit" in cond and ctx.visits_this_month + 1 != cond["nth_visit"]:
         return "nth_visit_not_met"
     if cond.get("once_per_30d"):
