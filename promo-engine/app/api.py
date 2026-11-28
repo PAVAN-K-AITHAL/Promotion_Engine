@@ -1,6 +1,7 @@
 """HTTP API. Thin layer: validate input, read/write Postgres via store, price via the pure engine."""
 import os
 import socket
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import Body, FastAPI, HTTPException
@@ -29,9 +30,11 @@ app = FastAPI(title="Promotion engine", lifespan=lifespan)
 
 
 @app.middleware("http")
-async def add_replica_header(request, call_next):
+async def add_headers(request, call_next):
+    start = time.perf_counter()
     response = await call_next(request)
     response.headers["X-Replica"] = REPLICA
+    response.headers["X-Process-Ms"] = f"{(time.perf_counter() - start) * 1000:.2f}"
     return response
 
 

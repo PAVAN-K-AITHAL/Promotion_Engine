@@ -144,7 +144,22 @@ class _Search:
         self.memo = {}
         self.leaf_memo = {}
         # per-unit saving of every single-unit rule on every line
-        self.unit = [[unit_saving(r, line) for r in singles] for line in lines]
+        unit = [[unit_saving(r, line) for r in singles] for line in lines]
+        # best ungrouped rule per line: (rule index, per-unit saving); ties keep rule order
+        self.base = []
+        for row in unit:
+            pick, best = None, 0
+            for j, r in enumerate(singles):
+                if r.group is None and row[j] > best:
+                    pick, best = j, row[j]
+            self.base.append((pick, best))
+        # a grouped rule only matters on lines where it beats the ungrouped best
+        self.grouped = {}   # group -> [(rule index, {line: per-unit saving})]
+        for j, r in enumerate(singles):
+            if r.group is not None:
+                better = {l: unit[l][j] for l in range(len(lines)) if unit[l][j] > self.base[l][1]}
+                if better:
+                    self.grouped.setdefault(r.group, []).append((j, better))
 
     def solve(self, i, counts, groups):
         """Best item-level saving from multi rule i onward.
@@ -187,31 +202,59 @@ class _Search:
         if key in self.leaf_memo:
             return self.leaf_memo[key]
         taken = dict(groups)
-        base, open_groups = [], {}
-        for j, r in enumerate(self.singles):
-            if r.group is None:
-                base.append(j)
-            elif r.group not in taken:
-                open_groups.setdefault(r.group, []).append(j)
+        # candidates: rules of still-open groups that beat the ungrouped best on a line with free units
+        cands = {}
+        for g, rules in self.grouped.items():
+            if g in taken:
+                continue
+            live = [(j, {l: s for l, s in better.items() if counts[l]}) for j, better in rules]
+            live = [(j, better) for j, better in live if better]
+            if live:
+                cands[g] = live
 
-        best = None
-        for combo in itertools.islice(itertools.product(*open_groups.values()), MAX_GROUP_COMBOS):
-            allowed = sorted(base + list(combo))   # indices are already in rule order
-            saving, assign = 0, []
-            for line_idx, c in enumerate(counts):
-                pick, pick_saving = None, 0
-                if c:
-                    row = self.unit[line_idx]
-                    for j in allowed:
-                        if row[j] > pick_saving:
-                            pick, pick_saving = j, row[j]
-                assign.append((pick, pick_saving))
-                saving += pick_saving * c
-            if best is None or saving > best[0]:
-                best = (saving, (), tuple(assign))
+        pick = list(self.base)
+        # groups that never compete for the same line are independent: solve each cluster alone
+        for cluster in _clusters(cands):
+            choices = [cands[g] for g in cluster]
+            size = 1
+            for c in choices:
+                size *= len(c)
+            if size > MAX_GROUP_COMBOS:
+                self.truncated = True
+            best_gain, best_lines = -1, None
+            for combo in itertools.islice(itertools.product(*choices), MAX_GROUP_COMBOS):
+                per_line = {}
+                for j, better in combo:
+                    for l, s in better.items():
+                        if l not in per_line or (s, -j) > (per_line[l][1], -per_line[l][0]):
+                            per_line[l] = (j, s)
+                gain = sum(counts[l] * (s - self.base[l][1]) for l, (j, s) in per_line.items())
+                if gain > best_gain:
+                    best_gain, best_lines = gain, per_line
+            for l, choice in best_lines.items():
+                pick[l] = choice
 
+        assign = tuple(p if c else (None, 0) for p, c in zip(pick, counts))
+        best = (sum(c * s for c, (_, s) in zip(counts, assign)), (), assign)
         self.leaf_memo[key] = best
         return best
+
+
+def _clusters(cands: dict) -> list[list[str]]:
+    """Group names joined when their candidate rules touch a common line."""
+    clusters = []   # [(groups, lines)]
+    for g in sorted(cands):
+        lines = set()
+        for _, better in cands[g]:
+            lines |= better.keys()
+        joined = [c for c in clusters if c[1] & lines]
+        clusters = [c for c in clusters if not (c[1] & lines)]
+        groups = {g}
+        for cg, cl in joined:
+            groups |= cg
+            lines |= cl
+        clusters.append((groups, lines))
+    return [sorted(groups) for groups, _ in clusters]
 
 
 # ---------- public entry point ----------
