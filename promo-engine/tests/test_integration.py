@@ -74,3 +74,13 @@ def test_200_concurrent_once_per_30d_redemptions_across_replicas():
     summary = run_concurrency(REPLICAS, n=200, gateway=GATEWAY)
     assert summary["winners"] == 1, summary
     assert summary["losers"] == 199 and summary["losers_explained"], summary
+
+
+def test_simulate_draft_rules_against_recent_orders(client):
+    publish(client, [Y])
+    q = client.post("/quotes", json={"customer_id": "sim-1", "lines": CART["lines"]}).json()
+    order = client.post("/orders", json={"quote_id": q["quote_id"]}).json()
+    client.post(f"/orders/{order['order_id']}/confirm").raise_for_status()
+    draft = [dict(Y, id="Y_DRAFT", percent=10)]                 # weaker promotion -> more revenue
+    sim = client.post("/simulate", json={"rules": draft, "days": 1}).json()
+    assert sim["orders"] >= 1 and sim["difference"] > 0
