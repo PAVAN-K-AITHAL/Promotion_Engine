@@ -11,7 +11,7 @@ I wrote these down before starting the code.
 
 ## 2. Assumptions
 
-- Percent discounts round down per unit. Fixed discounts can't go below zero.
+- Percent discounts round down per unit. A fixed discount is capped at the item's price, so a price never goes below zero.
 - One unit gets at most one item promotion.
 - At most one order-level (spend threshold) promotion per cart. I check eligibility on the gross subtotal, and calculate the amount on the subtotal after item discounts.
 - Only one rule from an exclusivity group can be used.
@@ -27,7 +27,7 @@ There are two identical API replicas behind nginx, and one Postgres.
 
 The pricing engine (`engine.py`) is pure: it takes the rules, the cart and the customer context, and returns the total, line amounts and trace. It doesn't touch the database. This made it easy to test against a brute-force version and to replay old quotes.
 
-Each replica keeps the compiled rules in memory, keyed by version number. A version never changes after it's published, so this cache can never be out of date. Pricing a cart doesn't wait on the database for rules.
+Each replica keeps the compiled rules in memory, keyed by version number. A version never changes after it's published, so this cache can never be out of date. Pricing a cart doesn't wait on the database for rules (only the first quote on a new version loads them).
 
 The rules are indexed by SKU and category, so for a cart I only look at rules that can actually match. For a 30-line cart and 500 rules, that is about 100 rules.
 

@@ -79,12 +79,15 @@ def _slot_groups(rule: Rule):
     return [(item["target"], item["qty"]) for item in rule.data["items"]]
 
 
-def multi_options(rule: Rule, lines: list[Line]) -> list[Option]:
-    """All distinct ways (by units used per line) to apply the rule once."""
+def multi_options(rule: Rule, lines: list[Line]) -> tuple[list[Option], bool]:
+    """All distinct ways (by units used per line) to apply the rule once.
+    Also returns True if a limit cut the list short (reported as truncated in the trace)."""
     per_group = []
+    combos = 1
     for target, qty in _slot_groups(rule):
         eligible = [i for i, line in enumerate(lines) if matches(target, line)]
         per_group.append(list(itertools.combinations_with_replacement(eligible, qty)))
+        combos *= len(per_group[-1])
 
     best: dict[tuple, Option] = {}
     for combo in itertools.islice(itertools.product(*per_group), MAX_ENUM):
@@ -115,7 +118,7 @@ def multi_options(rule: Rule, lines: list[Line]) -> list[Option]:
             best[opt.usage] = opt
 
     options = sorted(best.values(), key=lambda o: (-o.saving, o.usage))
-    return options[:MAX_OPTIONS]
+    return options[:MAX_OPTIONS], combos > MAX_ENUM or len(options) > MAX_OPTIONS
 
 
 def condition_reason(rule: Rule, ctx: Context, gross: int) -> str | None:
@@ -290,12 +293,14 @@ def price(ruleset: RuleSet, lines: list[Line], ctx: Context = Context(), version
     relevant = ruleset.relevant(lines)
     reasons = {}                      # rule id -> rejection reason decided before search
     multi, singles, orders = [], [], []
+    options_capped = False
     for r in relevant:
         reason = condition_reason(r, ctx, gross)
         if reason:
             reasons[r.id] = reason
         elif r.type in MULTI_TYPES:
-            options = multi_options(r, lines)
+            options, capped = multi_options(r, lines)
+            options_capped = options_capped or capped
             if options:
                 multi.append((r, options))
             else:
@@ -394,6 +399,6 @@ def price(ruleset: RuleSet, lines: list[Line], ctx: Context = Context(), version
             "applied": applied_list,
             "rejected": rejected,
             "version": version,
-            "search": {"nodes": search.nodes, "truncated": search.truncated},
+            "search": {"nodes": search.nodes, "truncated": search.truncated or options_capped},
         },
     }
