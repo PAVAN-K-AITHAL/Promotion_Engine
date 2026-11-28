@@ -52,6 +52,7 @@ class Option:
     usage: tuple        # units used per line
     saving: int
     line_saving: tuple  # how the saving is attributed per line
+    used: tuple = ()    # same as usage, sparse: ((line, units), ...) for the search loop
 
 
 # ---------- per-rule helpers ----------
@@ -108,7 +109,8 @@ def multi_options(rule: Rule, lines: list[Line]) -> list[Option]:
                 continue
             for i, part in zip(chosen, spread(saving, prices)):
                 line_saving[i] += part
-        opt = Option(tuple(usage), sum(line_saving), tuple(line_saving))
+        opt = Option(tuple(usage), sum(line_saving), tuple(line_saving),
+                     tuple((i, u) for i, u in enumerate(usage) if u))
         if opt.saving > 0 and (opt.usage not in best or opt.saving > best[opt.usage].saving):
             best[opt.usage] = opt
 
@@ -143,23 +145,35 @@ class _Search:
         self.truncated = False
         self.memo = {}
         self.leaf_memo = {}
-        # per-unit saving of every single-unit rule on every line
-        unit = [[unit_saving(r, line) for r in singles] for line in lines]
+        # per line: {single rule index: per-unit saving}, only for rules that target the line
+        by_target = {}
+        for j, r in enumerate(singles):
+            by_target.setdefault(next(iter(r.targets[0].items())), []).append(j)
+        unit = []
+        for line in lines:
+            js = by_target.get(("sku", line.sku), []) + by_target.get(("category", line.category), [])
+            unit.append({j: unit_saving(singles[j], line) for j in sorted(js)})   # sorted = rule order
         # best ungrouped rule per line: (rule index, per-unit saving); ties keep rule order
         self.base = []
         for row in unit:
             pick, best = None, 0
-            for j, r in enumerate(singles):
-                if r.group is None and row[j] > best:
-                    pick, best = j, row[j]
+            for j, s in row.items():
+                if singles[j].group is None and s > best:
+                    pick, best = j, s
             self.base.append((pick, best))
         # a grouped rule only matters on lines where it beats the ungrouped best
-        self.grouped = {}   # group -> [(rule index, {line: per-unit saving})]
-        for j, r in enumerate(singles):
-            if r.group is not None:
-                better = {l: unit[l][j] for l in range(len(lines)) if unit[l][j] > self.base[l][1]}
-                if better:
-                    self.grouped.setdefault(r.group, []).append((j, better))
+        better = {}         # rule index -> {line: per-unit saving}
+        for l, row in enumerate(unit):
+            for j, s in row.items():
+                if singles[j].group is not None and s > self.base[l][1]:
+                    better.setdefault(j, {})[l] = s
+        self.grouped = {}   # group -> [(rule index, {line: per-unit saving})], in rule order
+        for j in sorted(better):
+            self.grouped.setdefault(singles[j].group, []).append((j, better[j]))
+        # the group choice only depends on free units at these lines, so it is cached on them
+        self.group_lines = sorted({l for b in better.values() for l in b})
+        self.base_saving = [s for _, s in self.base]
+        self.group_memo = {}
 
     def solve(self, i, counts, groups):
         """Best item-level saving from multi rule i onward.
@@ -185,9 +199,11 @@ class _Search:
                 if rule.group is not None and owner is None:
                     new_groups = tuple(sorted(groups + ((rule.group, rule.id),)))
                 for opt in options:
-                    if all(u <= c for u, c in zip(opt.usage, counts)):
-                        rest = tuple(c - u for c, u in zip(counts, opt.usage))
-                        s, apps, assign = self.solve(i, rest, new_groups)  # same rule may apply again
+                    if all(counts[l] >= n for l, n in opt.used):
+                        rest = list(counts)
+                        for l, n in opt.used:
+                            rest[l] -= n
+                        s, apps, assign = self.solve(i, tuple(rest), new_groups)  # same rule may apply again
                         if result is None or s + opt.saving > result[0]:
                             result = (s + opt.saving, ((rule.id, opt),) + apps, assign)
             skip = self.solve(i + 1, counts, groups)
@@ -198,10 +214,22 @@ class _Search:
         return result
 
     def leaf(self, counts, groups):
+        """Single-unit rules on the free units. Returns (saving, (), {line: (rule index, per-unit)})
+        where the dict only lists lines that differ from self.base."""
         key = (counts, groups)
         if key in self.leaf_memo:
             return self.leaf_memo[key]
-        taken = dict(groups)
+        taken = frozenset(g for g, _ in groups)
+        gkey = (tuple(counts[l] for l in self.group_lines), taken)
+        if gkey not in self.group_memo:
+            self.group_memo[gkey] = self._choose_groups(counts, taken)
+        gain, overrides = self.group_memo[gkey]
+        best = (sum(c * s for c, s in zip(counts, self.base_saving)) + gain, (), overrides)
+        self.leaf_memo[key] = best
+        return best
+
+    def _choose_groups(self, counts, taken):
+        """Pick one rule per open exclusivity group to maximise extra saving over self.base."""
         # candidates: rules of still-open groups that beat the ungrouped best on a line with free units
         cands = {}
         for g, rules in self.grouped.items():
@@ -212,7 +240,7 @@ class _Search:
             if live:
                 cands[g] = live
 
-        pick = list(self.base)
+        total_gain, overrides = 0, {}
         # groups that never compete for the same line are independent: solve each cluster alone
         for cluster in _clusters(cands):
             choices = [cands[g] for g in cluster]
@@ -231,13 +259,9 @@ class _Search:
                 gain = sum(counts[l] * (s - self.base[l][1]) for l, (j, s) in per_line.items())
                 if gain > best_gain:
                     best_gain, best_lines = gain, per_line
-            for l, choice in best_lines.items():
-                pick[l] = choice
-
-        assign = tuple(p if c else (None, 0) for p, c in zip(pick, counts))
-        best = (sum(c * s for c, (_, s) in zip(counts, assign)), (), assign)
-        self.leaf_memo[key] = best
-        return best
+            total_gain += best_gain
+            overrides.update(best_lines)
+        return total_gain, overrides
 
 
 def _clusters(cands: dict) -> list[list[str]]:
@@ -317,8 +341,9 @@ def price(ruleset: RuleSet, lines: list[Line], ctx: Context = Context(), version
             entry["units"] += take(line_idx, n)
             item_discount[line_idx] += opt.line_saving[line_idx]
         entry["saving"] += opt.saving
-    for line_idx, (j, per_unit) in enumerate(assign):
-        n = lines[line_idx].qty - used[line_idx]
+    for line_idx in range(len(lines)):
+        n = lines[line_idx].qty - used[line_idx]       # units left after multi-unit rules
+        j, per_unit = assign.get(line_idx, search.base[line_idx])
         if j is None or n == 0:
             continue
         rule_id = singles[j].id

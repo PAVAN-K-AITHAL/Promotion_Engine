@@ -16,7 +16,7 @@ from app.rules import RuleSet, parse_lines, parse_rules
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://promo:promo@localhost:5432/promo")
 REPLICA = os.environ.get("REPLICA", socket.gethostname())
 
-pool = ConnectionPool(DATABASE_URL, min_size=2, max_size=int(os.environ.get("POOL_SIZE", "10")), open=False)
+pool = ConnectionPool(DATABASE_URL, min_size=2, max_size=int(os.environ.get("POOL_SIZE", "5")), open=False)
 
 
 @asynccontextmanager
@@ -102,21 +102,28 @@ def get_ruleset(version: int):
 
 # ---------- quotes ----------
 
-def _quote_response(quote_id, result):
-    return {"quote_id": quote_id, **result}
+def _quote_response(quote_id, result, status_code=200):
+    # plain JSONResponse: results are already JSON-safe, so skip FastAPI's slower generic encoder
+    return JSONResponse({"quote_id": quote_id, **result}, status_code=status_code)
 
 
 @app.post("/quotes", status_code=201)
 def create_quote(body: QuoteIn):
     lines = parse_lines(body.lines)
     cart = body.model_dump()
+    t0 = time.perf_counter()
     with pool.connection() as conn:
-        version = store.active_version(conn)     # one read: the whole quote uses this version
-        rs = store.ruleset(conn, version)
-        ctx = store.customer_context(conn, body.customer_id)
+        t1 = time.perf_counter()
+        version, ctx = store.quote_inputs(conn, body.customer_id)  # one read pins the version
+        rs = store.ruleset(conn, version)        # in-process cache after the first quote
+        t2 = time.perf_counter()
         result = price(rs, lines, ctx, version)  # pure, in memory
+        t3 = time.perf_counter()
         quote_id = store.save_quote(conn, version, body.customer_id, body.branch, cart, ctx, result)
-    return _quote_response(quote_id, result)
+    response = _quote_response(quote_id, result, 201)
+    # where the time went, so a slow quote can be explained (pool wait / reads / engine)
+    response.headers["X-Timing-Ms"] = f"pool={(t1 - t0) * 1000:.1f} read={(t2 - t1) * 1000:.1f} engine={(t3 - t2) * 1000:.1f}"
+    return response
 
 
 @app.get("/quotes/{quote_id}")

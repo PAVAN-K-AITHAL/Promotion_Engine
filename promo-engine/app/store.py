@@ -1,7 +1,7 @@
 """Postgres access. Every function takes an open connection; the caller owns the transaction."""
 import uuid
 
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 
 from app.engine import Context
 from app.rules import RuleSet
@@ -59,25 +59,31 @@ def ruleset_json(conn, version: int):
 
 # ---------- customer context ----------
 
-def customer_context(conn, customer_id: str | None) -> Context:
+def quote_inputs(conn, customer_id: str | None) -> tuple[int, Context]:
+    """Active version + customer context in a single round trip (the quote hot path)."""
+    version, visits, claimed = conn.execute(
+        "SELECT (SELECT version FROM active_ruleset WHERE id = 1),"
+        " (SELECT count(*) FROM orders WHERE customer_id = %s AND status = 'CONFIRMED'"
+        "   AND created_at >= date_trunc('month', now())),"
+        f" (SELECT array_agg(DISTINCT rule_id) FROM claims WHERE {ACTIVE_CLAIM})",
+        (customer_id, customer_id)).fetchone()
     if not customer_id:
-        return Context(customer_known=False)
-    visits = conn.execute(
-        "SELECT count(*) FROM orders WHERE customer_id = %s AND status = 'CONFIRMED'"
-        " AND created_at >= date_trunc('month', now())", (customer_id,)).fetchone()[0]
-    claimed = conn.execute(f"SELECT DISTINCT rule_id FROM claims WHERE {ACTIVE_CLAIM}",
-                           (customer_id,)).fetchall()
-    return Context(visits_this_month=visits, claimed_rules=frozenset(r[0] for r in claimed))
+        return version, Context(customer_known=False)
+    return version, Context(visits_this_month=visits, claimed_rules=frozenset(claimed or []))
 
 
 # ---------- quotes ----------
 
 def save_quote(conn, version, customer_id, branch, cart, ctx: Context, result) -> str:
     quote_id = new_id("Q")
+    # No fsync wait for quotes: WAL is flushed in order, so any order that commits
+    # durably later also makes the quote it references durable. A crash can only
+    # lose quotes nobody redeemed, which the till simply re-quotes.
+    conn.execute("SET LOCAL synchronous_commit = off")
     conn.execute(
         "INSERT INTO quotes (id, version, customer_id, branch, cart, context, result)"
         " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (quote_id, version, customer_id, branch, Jsonb(cart), Jsonb(ctx.to_json()), Jsonb(result)))
+        (quote_id, version, customer_id, branch, Json(cart), Json(ctx.to_json()), Json(result)))
     return quote_id
 
 

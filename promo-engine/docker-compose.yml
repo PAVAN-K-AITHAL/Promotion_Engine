@@ -46,3 +46,18 @@ services:
         condition: service_healthy
       api2:
         condition: service_healthy
+
+  # Test tools, run on demand inside the compose network (not started by `up`):
+  #   docker compose run --rm harness -m harness.load
+  harness:
+    build: .
+    profiles: ["tools"]
+    working_dir: /work
+    volumes:
+      - ./:/work
+    environment:
+      API_URL: http://nginx
+      API1_URL: http://api1:8000
+      API2_URL: http://api2:8000
+    entrypoint: ["python"]
+    depends_on: [nginx]

@@ -18,9 +18,9 @@ CREATE TABLE quotes (
     version      INT  NOT NULL REFERENCES rule_sets(version),
     customer_id  TEXT,
     branch       TEXT,
-    cart         JSONB NOT NULL,
-    context      JSONB NOT NULL,   -- visits / claimed / excluded rules at pricing time
-    result       JSONB NOT NULL,   -- total, lines, trace
+    cart         JSON  NOT NULL,   -- JSON not JSONB: stored as text, never queried inside
+    context      JSON  NOT NULL,   -- visits / claimed / excluded rules at pricing time
+    result       JSON  NOT NULL,   -- total, lines, trace
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
