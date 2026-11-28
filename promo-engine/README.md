@@ -88,7 +88,7 @@ Last full run (one laptop running everything):
 PASS  golden_carts   40/40 correct (greedy wrong on 15)
 PASS  determinism    1000 runs -> 1 distinct result
 PASS  once_per_30d   200 redemptions -> 1 winner, 199 repriced with reason
-PASS  load           199.7 rps, p50 9 ms, p95 29 ms, p99 65 ms, 0 mixed versions, 200/200 replays match
+PASS  load           199.8 rps, p50 14 ms, p95 41 ms, p99 83 ms, 0 mixed versions, 200/200 replays match
 ```
 
 ## Performance: what I found and fixed
