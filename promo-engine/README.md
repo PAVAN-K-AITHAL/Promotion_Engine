@@ -91,6 +91,17 @@ PASS  once_per_30d   200 redemptions -> 1 winner, 199 repriced with reason
 PASS  load           199.7 rps, p50 9 ms, p95 29 ms, p99 65 ms, 0 mixed versions, 200/200 replays match
 ```
 
+## Performance: what I found and fixed
+
+The first correct version took between 0.5 s and 42 s for some 30-line carts. Profiling showed the search was trying every combination of exclusivity groups at every step. Fixes, in order:
+
+1. Only consider grouped rules that beat the best non-grouped rule, solve groups that don't share lines separately, and cache that choice. Engine time dropped to about 5 ms p95, and it is still exact (brute-force tests pass).
+2. The load test only reached 57 rps. The problem was Docker Desktop's port forwarding on Windows, not the app, so the load script now runs inside the compose network.
+3. Each quote waited about 4 ms for fsync. Quotes now use `synchronous_commit = off` (safe, see DESIGN.md section 5).
+4. Postgres was spending CPU parsing large results into JSONB. Quote columns are now plain JSON, since they're only read back by ID.
+
+The `X-Timing-Ms` response header shows where a quote's time went (pool wait, DB read, engine).
+
 ## Known limits
 
 - Latency was measured on a single laptop that also ran the load generator. Background CPU load (I saw OneDrive syncing the project folder) can push p95 above 50 ms. The engine itself is p95 ~5 ms.
