@@ -8,6 +8,7 @@ brute force), brute force for the random ones.
 """
 import argparse
 import json
+import os
 import random
 from pathlib import Path
 
@@ -134,28 +135,34 @@ def build():
     print(f"wrote {len(carts)} carts, greedy wrong on {sum(c['greedy_wrong'] for c in carts)}")
 
 
-def check(api):
+def check(api, verbose=True):
+    """Price every golden cart through the API. Also checks line discounts sum exactly."""
     import httpx
     carts = json.loads(GOLDEN_FILE.read_text())
     failures = 0
     with httpx.Client(base_url=api, timeout=30) as c:
         for cart in carts:
             c.post("/rulesets", json={"rules": cart["rules"], "note": f"golden {cart['name']}"}).raise_for_status()
-            got = c.post("/quotes", json={"lines": cart["lines"]}).json()["total"]
-            ok = got == cart["expected_total"]
+            q = c.post("/quotes", json={"lines": cart["lines"]}).json()
+            ok = (q["total"] == cart["expected_total"]
+                  and sum(l["discount"] for l in q["lines"]) == q["discount"])
             failures += not ok
-            flag = " (greedy would give %d)" % cart["greedy_total"] if cart["greedy_wrong"] else ""
-            print(f"{'PASS' if ok else 'FAIL'} {cart['name']}: got {got}, expected {cart['expected_total']}{flag}")
-    print(f"{len(carts) - failures}/{len(carts)} golden carts correct")
-    return failures == 0
+            if verbose:
+                flag = " (greedy would give %d)" % cart["greedy_total"] if cart["greedy_wrong"] else ""
+                print(f"{'PASS' if ok else 'FAIL'} {cart['name']}: got {q['total']}, "
+                      f"expected {cart['expected_total']}{flag}")
+    if verbose:
+        print(f"{len(carts) - failures}/{len(carts)} golden carts correct")
+    return {"carts": len(carts), "correct": len(carts) - failures,
+            "greedy_wrong_carts": sum(c["greedy_wrong"] for c in carts), "ok": failures == 0}
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["build", "check"])
-    ap.add_argument("--api", default="http://127.0.0.1:8080")
+    ap.add_argument("--api", default=os.environ.get("API_URL", "http://127.0.0.1:8080"))
     args = ap.parse_args()
     if args.cmd == "build":
         build()
     else:
-        raise SystemExit(0 if check(args.api) else 1)
+        raise SystemExit(0 if check(args.api)["ok"] else 1)
